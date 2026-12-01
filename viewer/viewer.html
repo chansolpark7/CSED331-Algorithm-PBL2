@@ -1,0 +1,432 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Elevator Replay</title>
+<style>
+:root {
+  --bg: #f5f6f8; --panel: #ffffff; --ink: #1c2229; --muted: #6a7380; --line: #e2e5e9; --grid: #eef0f3;
+  --accent: #2f6fde; --idle: #98a2ae; --moving: #2f6fde; --open: #1e9a60; --lamp: #e89a00; --lamp-off: #d8dce2;
+  --wait: #d9493e; --call: #7b4bd6; --target: #2f6fde;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #121519; --panel: #1b1f25; --ink: #e6e9ed; --muted: #97a0ab; --line: #2b313a; --grid: #21262d;
+    --accent: #6d9dff; --idle: #6b7480; --moving: #5b8cff; --open: #32be7c; --lamp: #ffb623; --lamp-off: #343b45;
+    --wait: #ff6d60; --call: #a988ff; --target: #6d9dff;
+  }
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body {
+  background: var(--bg); color: var(--ink);
+  font: 13px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  display: grid; grid-template-rows: auto 1fr auto; overflow: hidden;
+}
+header {
+  display: flex; align-items: center; gap: 12px; padding: 10px 16px;
+  border-bottom: 1px solid var(--line); background: var(--panel); flex-wrap: wrap;
+}
+header h1 { font-size: 15px; margin: 0; font-weight: 650; }
+#meta { color: var(--muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+button, select {
+  font: inherit; color: var(--ink); background: var(--panel); border: 1px solid var(--line);
+  border-radius: 6px; padding: 4px 10px; cursor: pointer;
+}
+button:hover, select:hover { border-color: var(--accent); }
+button:disabled { opacity: .4; cursor: default; border-color: var(--line); }
+main { display: grid; grid-template-columns: minmax(0, 1fr) 360px; min-height: 0; }
+#building { position: relative; overflow: auto; min-height: 0; scrollbar-gutter: stable; }
+#canvas { display: block; }
+#side { border-left: 1px solid var(--line); background: var(--panel); overflow: auto; min-height: 0; padding: 4px 14px 16px; }
+#side h2 { font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 16px 0 6px; font-weight: 650; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+td, th { padding: 2px 6px 2px 0; text-align: left; vertical-align: top; }
+th { color: var(--muted); font-weight: 500; }
+.metrics td:nth-child(2), .metrics td:nth-child(4) { text-align: right; padding-right: 12px; }
+.metrics td:nth-child(odd) { color: var(--muted); }
+ul.log { list-style: none; padding: 0; margin: 0; font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size: 12px; }
+ul.log li { padding: 1px 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.empty { color: var(--muted); font-style: italic; }
+pre { margin: 0; font: 12px/1.4 ui-monospace, SFMono-Regular, Consolas, monospace; white-space: pre-wrap; word-break: break-all; }
+.legend { display: flex; flex-wrap: wrap; gap: 4px 12px; color: var(--muted); }
+.legend span::before { content: ""; display: inline-block; width: 10px; height: 10px; border-radius: 2px; margin-right: 5px; vertical-align: -1px; background: var(--c); }
+footer {
+  display: flex; align-items: center; gap: 8px; padding: 8px 16px; border-top: 1px solid var(--line);
+  background: var(--panel); flex-wrap: wrap;
+}
+#scrub { flex: 1; min-width: 160px; accent-color: var(--accent); }
+#time { font-variant-numeric: tabular-nums; min-width: 120px; text-align: right; }
+#drop {
+  position: fixed; inset: 0; display: none; align-items: center; justify-content: center;
+  background: color-mix(in srgb, var(--bg) 85%, transparent); z-index: 10;
+  font-size: 18px; border: 3px dashed var(--accent); margin: 12px; border-radius: 12px;
+}
+body.dragging #drop { display: flex; }
+#intro { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding: 24px; }
+#intro div { max-width: 420px; text-align: center; color: var(--muted); }
+#intro strong { color: var(--ink); display: block; font-size: 16px; margin-bottom: 6px; }
+#error { color: var(--wait); margin-top: 10px; }
+@media (max-width: 800px) {
+  body { overflow: auto; height: auto; }
+  main { grid-template-columns: 1fr; }
+  #building { height: 70vh; }
+  #side { border-left: 0; border-top: 1px solid var(--line); }
+}
+</style>
+</head>
+<body>
+<header>
+  <h1>Elevator Replay</h1>
+  <button id="openBtn">Open result…</button>
+  <input id="file" type="file" accept=".json,application/json" hidden>
+  <span id="meta"></span>
+  <span>
+    <button id="zoomOut" title="Smaller rows">−</button>
+    <button id="zoomFit" title="Fit building">Fit</button>
+    <button id="zoomIn" title="Larger rows">+</button>
+  </span>
+</header>
+
+<main>
+  <div id="building">
+    <canvas id="canvas"></canvas>
+    <div id="intro"><div>
+      <strong>Drop a result file here</strong>
+      Save a run with <code>result.save("runs/x.json")</code> or <code>python -m elevsim.run</code>,
+      then drag the JSON file onto this page or use “Open result…”.
+      <div id="error"></div>
+    </div></div>
+  </div>
+  <aside id="side">
+    <h2>Metrics</h2>
+    <div id="metrics" class="empty">No file loaded</div>
+    <h2>Elevators</h2>
+    <div id="cars" class="empty">–</div>
+    <h2>Events this tick</h2>
+    <ul id="events" class="log"></ul>
+    <h2>Commands this tick</h2>
+    <ul id="commands" class="log"></ul>
+    <h2>Algorithm debug</h2>
+    <pre id="debug" class="empty">–</pre>
+    <h2>Legend</h2>
+    <div class="legend">
+      <span style="--c: var(--idle)">idle</span>
+      <span style="--c: var(--moving)">moving</span>
+      <span style="--c: var(--open)">doors open</span>
+      <span style="--c: var(--lamp)">hall button lit</span>
+      <span style="--c: var(--wait)">people waiting</span>
+      <span style="--c: var(--call)">car button lit</span>
+    </div>
+    <p class="empty" style="margin-top:12px">Keys: Space play/pause · ← → step · Shift+← → 10 ticks · Home/End</p>
+  </aside>
+</main>
+
+<footer>
+  <button id="startBtn" title="Start (Home)" disabled>⏮</button>
+  <button id="backBtn" title="Previous tick (←)" disabled>◀</button>
+  <button id="playBtn" title="Play / pause (Space)" disabled>▶ Play</button>
+  <button id="fwdBtn" title="Next tick (→)" disabled>▶|</button>
+  <button id="endBtn" title="End (End)" disabled>⏭</button>
+  <input id="scrub" type="range" min="0" max="0" value="0" disabled>
+  <span id="time">t = –</span>
+  <label>Speed
+    <select id="speed">
+      <option value="1">1 tick/s</option>
+      <option value="2">2 ticks/s</option>
+      <option value="5" selected>5 ticks/s</option>
+      <option value="10">10 ticks/s</option>
+      <option value="20">20 ticks/s</option>
+      <option value="50">50 ticks/s</option>
+      <option value="100">100 ticks/s</option>
+      <option value="300">300 ticks/s</option>
+    </select>
+  </label>
+</footer>
+
+<div id="drop">Drop the result file to load it</div>
+
+<script>
+"use strict";
+const $ = (id) => document.getElementById(id);
+const S = { data: null, frames: [], ph: 0, playing: false, speed: 5, zoom: 1, lastIndex: -1, lastTs: null };
+const ARROW = { up: "↑", down: "↓" };
+
+// ------------------------------------------------------------------ loading
+function showError(msg) { $("error").textContent = msg; }
+
+function load(text, name) {
+  let d;
+  try { d = JSON.parse(text); } catch (e) { showError("Not a JSON file: " + e.message); return; }
+  if (!d || d.format !== "elevsim-result") { showError("This is not an elevsim result file."); return; }
+  if (!d.frames || !d.frames.length) {
+    showError("This result has no frames. Run it with record=True (the default) to replay it.");
+    return;
+  }
+  showError("");
+  S.data = d; S.frames = d.frames; S.ph = 0; S.zoom = 1; S.lastIndex = -1;
+  setPlaying(false);
+  $("intro").style.display = "none";
+  const sc = d.scenario;
+  $("meta").textContent = `${name} · ${d.algorithm} on ${sc.name} · ${sc.num_floors} floors, ` +
+    `${sc.num_elevators} cars · ended: ${d.end_reason} at t=${d.final_time}`;
+  const scrub = $("scrub");
+  scrub.max = S.frames.length - 1; scrub.value = 0;
+  for (const id of ["startBtn", "backBtn", "playBtn", "fwdBtn", "endBtn", "scrub"]) $(id).disabled = false;
+  renderMetrics();
+  render(true);
+}
+
+function loadFile(file) {
+  if (!file) return;
+  file.text().then((t) => load(t, file.name), (e) => showError("Could not read file: " + e));
+}
+
+$("openBtn").onclick = () => $("file").click();
+$("file").onchange = (e) => { loadFile(e.target.files[0]); e.target.value = ""; };
+let dragDepth = 0;
+window.addEventListener("dragenter", (e) => { e.preventDefault(); dragDepth++; document.body.classList.add("dragging"); });
+window.addEventListener("dragleave", () => { if (--dragDepth <= 0) { dragDepth = 0; document.body.classList.remove("dragging"); } });
+window.addEventListener("dragover", (e) => e.preventDefault());
+window.addEventListener("drop", (e) => {
+  e.preventDefault(); dragDepth = 0; document.body.classList.remove("dragging");
+  loadFile(e.dataTransfer.files[0]);
+});
+
+// ------------------------------------------------------------------ playback
+function setPlaying(on) {
+  S.playing = on && !!S.data;
+  if (S.playing && S.ph >= S.frames.length - 1) S.ph = 0;
+  $("playBtn").textContent = S.playing ? "⏸ Pause" : "▶ Play";
+  S.lastTs = null;
+}
+function seek(index) {
+  if (!S.data) return;
+  S.ph = Math.max(0, Math.min(S.frames.length - 1, index));
+  render(true);
+}
+$("playBtn").onclick = () => setPlaying(!S.playing);
+$("startBtn").onclick = () => { setPlaying(false); seek(0); };
+$("endBtn").onclick = () => { setPlaying(false); seek(S.frames.length - 1); };
+$("backBtn").onclick = () => { setPlaying(false); seek(Math.ceil(S.ph) - 1); };
+$("fwdBtn").onclick = () => { setPlaying(false); seek(Math.floor(S.ph) + 1); };
+$("scrub").oninput = (e) => { setPlaying(false); seek(+e.target.value); };
+$("speed").onchange = (e) => { S.speed = +e.target.value; };
+$("zoomIn").onclick = () => { S.zoom *= 1.4; render(true); };
+$("zoomOut").onclick = () => { S.zoom /= 1.4; render(true); };
+$("zoomFit").onclick = () => { S.zoom = 1; render(true); };
+window.addEventListener("resize", () => render(true));
+window.addEventListener("keydown", (e) => {
+  if (!S.data || e.target.tagName === "SELECT" || e.target.tagName === "INPUT" && e.target.type !== "range") return;
+  const step = e.shiftKey ? 10 : 1;
+  if (e.key === " ") { e.preventDefault(); setPlaying(!S.playing); }
+  else if (e.key === "ArrowRight") { e.preventDefault(); setPlaying(false); seek(Math.floor(S.ph) + step); }
+  else if (e.key === "ArrowLeft") { e.preventDefault(); setPlaying(false); seek(Math.ceil(S.ph) - step); }
+  else if (e.key === "Home") { setPlaying(false); seek(0); }
+  else if (e.key === "End") { setPlaying(false); seek(S.frames.length - 1); }
+});
+
+function tick(ts) {
+  if (S.playing) {
+    if (S.lastTs !== null) {
+      S.ph += (ts - S.lastTs) / 1000 * S.speed;
+      if (S.ph >= S.frames.length - 1) { S.ph = S.frames.length - 1; setPlaying(false); }
+    }
+    S.lastTs = ts;
+    render(false);
+  }
+  requestAnimationFrame(tick);
+}
+requestAnimationFrame(tick);
+
+// ------------------------------------------------------------------ drawing
+function css(name) { return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+function render(force) {
+  if (!S.data) return;
+  const index = Math.min(Math.floor(S.ph), S.frames.length - 1);
+  drawBuilding(index, S.ph - index);
+  if (force || index !== S.lastIndex) {
+    S.lastIndex = index;
+    $("scrub").value = index;
+    $("time").textContent = `t = ${S.frames[index].t} / ${S.frames[S.frames.length - 1].t}`;
+    renderPanel(S.frames[index]);
+  }
+}
+
+function drawBuilding(index, frac) {
+  const sc = S.data.scenario, F = sc.num_floors, E = sc.num_elevators;
+  const f0 = S.frames[index], f1 = S.frames[Math.min(index + 1, S.frames.length - 1)];
+  const box = $("building");
+  const PAD = 12, LABEL = 40, LAMP = 30, WAIT = 56, GAP = 10;
+  const fitH = (box.clientHeight - 2 * PAD) / F;
+  const H = Math.max(3, Math.min(40, fitH * S.zoom));
+  const shaft = Math.max(28, Math.min(90, (box.clientWidth - 2 * PAD - LABEL - LAMP - WAIT - GAP) / E - GAP));
+  const width = Math.max(box.clientWidth, PAD * 2 + LABEL + LAMP + WAIT + GAP + E * (shaft + GAP));
+  const height = Math.max(box.clientHeight, PAD * 2 + F * H);
+
+  const cv = $("canvas"), dpr = window.devicePixelRatio || 1;
+  if (cv.width !== Math.round(width * dpr) || cv.height !== Math.round(height * dpr)) {
+    cv.width = Math.round(width * dpr); cv.height = Math.round(height * dpr);
+    cv.style.width = width + "px"; cv.style.height = height + "px";
+  }
+  const g = cv.getContext("2d");
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, width, height);
+  const C = {
+    ink: css("--ink"), muted: css("--muted"), grid: css("--grid"), line: css("--line"), lamp: css("--lamp"),
+    lampOff: css("--lamp-off"), wait: css("--wait"), call: css("--call"), target: css("--target"),
+    idle: css("--idle"), moving: css("--moving"), open: css("--open"), panel: css("--panel"),
+  };
+  const rowTop = (pos) => PAD + (F - pos) * H;          // top edge of the row of (fractional) floor pos
+  const xLamp = PAD + LABEL, xWait = xLamp + LAMP, xShaft = (k) => xWait + WAIT + GAP + k * (shaft + GAP);
+
+  // floors and labels
+  const labelStep = H >= 13 ? 1 : H >= 6 ? 5 : 10;
+  g.font = `${Math.min(12, Math.max(9, H - 3))}px system-ui, sans-serif`;
+  g.textBaseline = "middle";
+  for (let f = 1; f <= F; f++) {
+    const y = rowTop(f);
+    if (f % 2 === 0) { g.fillStyle = C.grid; g.fillRect(xLamp, y, width - xLamp - PAD, H); }
+    if (f === 1 || f % labelStep === 0) {
+      g.fillStyle = C.muted; g.textAlign = "right";
+      g.fillText(f + "F", PAD + LABEL - 8, y + H / 2);
+    }
+  }
+
+  // hall buttons and waiting people
+  const lit = new Set(f0.hall.map(([f, d]) => f + d));
+  const waiting = new Map();
+  let maxWait = 1;
+  for (const [f, d, n] of f0.waiting) {
+    const w = (waiting.get(f) || 0) + n; waiting.set(f, w); maxWait = Math.max(maxWait, w);
+  }
+  const tri = (x, y, s, up) => {
+    g.beginPath();
+    if (up) { g.moveTo(x, y + s); g.lineTo(x + s, y + s); g.lineTo(x + s / 2, y); }
+    else { g.moveTo(x, y); g.lineTo(x + s, y); g.lineTo(x + s / 2, y + s); }
+    g.closePath(); g.fill();
+  };
+  const ts = Math.max(3, Math.min(10, H - 3));
+  for (let f = 1; f <= F; f++) {
+    const y = rowTop(f) + (H - ts) / 2;
+    if (f < F) { g.fillStyle = lit.has(f + "up") ? C.lamp : C.lampOff; tri(xLamp + 2, y, ts, true); }
+    if (f > 1) { g.fillStyle = lit.has(f + "down") ? C.lamp : C.lampOff; tri(xLamp + 4 + ts, y, ts, false); }
+    const w = waiting.get(f);
+    if (w) {
+      const bar = Math.max(3, (WAIT - 24) * Math.min(1, w / maxWait));
+      g.fillStyle = C.wait;
+      g.fillRect(xWait, rowTop(f) + Math.max(1, H * 0.2), bar, Math.max(2, H * 0.6));
+      if (H >= 9) { g.textAlign = "left"; g.fillText(String(w), xWait + bar + 4, rowTop(f) + H / 2); }
+    }
+  }
+
+  // shafts and cars
+  for (let k = 0; k < E; k++) {
+    const x = xShaft(k), c0 = f0.cars[k], c1 = f1.cars[k];
+    g.strokeStyle = C.line; g.lineWidth = 1;
+    g.strokeRect(x + 0.5, PAD + 0.5, shaft - 1, F * H - 1);
+    g.fillStyle = C.muted; g.textAlign = "center"; g.textBaseline = "bottom";
+    g.font = "11px system-ui, sans-serif";
+    g.fillText("E" + k, x + shaft / 2, PAD - 1);
+    g.textBaseline = "middle";
+
+    // car buttons
+    const r = Math.max(1.5, Math.min(3.5, H / 4));
+    g.fillStyle = C.call;
+    for (const f of c0.calls) { g.beginPath(); g.arc(x + shaft - r - 3, rowTop(f) + H / 2, r, 0, 7); g.fill(); }
+    // target
+    if (c0.target != null) {
+      g.setLineDash([3, 3]); g.strokeStyle = C.target;
+      g.strokeRect(x + 3.5, rowTop(c0.target) + 1.5, shaft - 7, Math.max(2, H - 3));
+      g.setLineDash([]);
+    }
+    // car
+    const pos = c0.pos + (c1.pos - c0.pos) * frac;
+    const cw = shaft - 14, ch = Math.max(3, H - 2), cx = x + 4, cy = rowTop(pos) + 1;
+    g.fillStyle = c0.state === "open" ? C.open : c0.state === "moving" ? C.moving : C.idle;
+    roundRect(g, cx, cy, cw, ch, Math.min(4, ch / 3)); g.fill();
+    if (c0.state === "open") {                             // open doors: a gap in the middle
+      g.fillStyle = C.panel; g.fillRect(cx + cw / 2 - Math.max(1, cw * 0.08), cy + 2, Math.max(2, cw * 0.16), ch - 4);
+    }
+    if (H >= 11) {
+      g.fillStyle = "#fff"; g.textAlign = "center";
+      g.font = `600 ${Math.min(12, H - 3)}px system-ui, sans-serif`;
+      const arrow = c0.state === "open" ? (ARROW[c0.ind] || "") : (ARROW[c0.motion] || "");
+      g.fillText(`${arrow}${c0.riders}`, cx + cw / 2, cy + ch / 2 + 0.5);
+    }
+  }
+}
+
+function roundRect(g, x, y, w, h, r) {
+  g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+}
+
+// ------------------------------------------------------------------ side panel
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const num = (v, digits = 1) => v == null ? "–" : Number.isInteger(v) ? String(v) : v.toFixed(digits);
+
+function renderMetrics() {
+  const m = S.data.metrics || {};
+  const rows = [
+    ["Delivered", `${num(m.delivered)} / ${num(m.passengers)}`, "Undelivered", num(m.undelivered)],
+    ["Wait avg", num(m.wait_mean), "Wait p95", num(m.wait_p95)],
+    ["Wait max", num(m.wait_max), "Long waits", m.long_wait_ratio == null ? "–" : (m.long_wait_ratio * 100).toFixed(1) + "%"],
+    ["Journey avg", num(m.journey_mean), "Journey p95", num(m.journey_p95)],
+    ["Ride avg", num(m.ride_mean), "Makespan", num(m.makespan)],
+    ["Floors", num(m.floors_travelled), "Stops", num(m.stops)],
+    ["Reversals", num(m.reversals), "", ""],
+  ];
+  const el = $("metrics");
+  el.className = "";
+  el.innerHTML = `<table class="metrics">${rows.map((r) => `<tr>${r.map((c) => `<td>${esc(c)}</td>`).join("")}</tr>`).join("")}</table>`;
+}
+
+function describeEvent(e) {
+  const car = e.elevator != null ? `E${e.elevator} ` : "";
+  switch (e.type) {
+    case "hall_call_on": return `hall ${e.floor}${ARROW[e.dir]} on`;
+    case "hall_call_off": return `hall ${e.floor}${ARROW[e.dir]} off`;
+    case "car_call_on": return `${car}button ${e.floor} on`;
+    case "car_call_off": return `${car}button ${e.floor} off`;
+    case "opened": return `${car}opened at ${e.floor} ${e.dir ? ARROW[e.dir] : "(no lamp)"}`;
+    case "idle": return `${car}idle at ${e.floor}`;
+    case "command_error": return `${car}ERROR ${e.command.cmd}: ${e.reason}`;
+    default: return `${e.type} ${JSON.stringify(e)}`;
+  }
+}
+function describeCommand(c) {
+  if (c.cmd === "move_to") return `E${c.elevator} move_to(${c.floor})`;
+  if (c.cmd === "open") return `E${c.elevator} open(${c.dir ? c.dir.toUpperCase() : "None"})`;
+  return `E${c.elevator} ${c.cmd}()`;
+}
+function list(el, items) {
+  el.innerHTML = items.length ? items.map((s) => `<li title="${esc(s)}">${esc(s)}</li>`).join("")
+                              : `<li class="empty">none</li>`;
+}
+
+function renderPanel(f) {
+  const rows = f.cars.map((c, k) => {
+    const calls = c.calls.length ? c.calls.join(", ") : "–";
+    const lamp = c.state === "open" ? (c.ind ? ARROW[c.ind] : "none") : "";
+    return `<tr><td>E${k}</td><td>${esc(num(c.pos, 2))}</td><td>${esc(c.state)} ${lamp}</td>` +
+           `<td>${c.target ?? "–"}</td><td>${c.riders}</td><td title="${esc(calls)}">${esc(calls)}</td></tr>`;
+  }).join("");
+  const cars = $("cars");
+  cars.className = "";
+  cars.innerHTML = `<table><tr><th></th><th>floor</th><th>state</th><th>target</th><th>riders</th><th>buttons</th></tr>${rows}</table>`;
+  list($("events"), f.events.map((e) => (e.time !== f.t ? `[t=${e.time}] ` : "") + describeEvent(e)));
+  list($("commands"), f.commands.map(describeCommand));
+  const dbg = $("debug");
+  if (f.debug === undefined) { dbg.className = "empty"; dbg.textContent = "–"; }
+  else {
+    let s = JSON.stringify(f.debug);
+    if (s.length > 6000) s = s.slice(0, 6000) + " …";
+    dbg.className = ""; dbg.textContent = s;
+  }
+}
+</script>
+</body>
+</html>
